@@ -70,3 +70,14 @@ func (w *Wrapper) CommitWithMixin(i, num, limit int) {
 func (w *Wrapper) AddEmpty() {
 	w.AddNode(EmptyLeaf())
 }
+
+func (w *Wrapper) SparseCommitWithMixin(i, num, limit int) {
+	res, err := SparseTreeFromNodesWithMixin(w.nodes[i:], num, limit)
+	if err != nil {
+		panic(err)
+	}
+	// remove the old nodes
+	w.nodes = w.nodes[:i]
+	// add the new node
+	w.AddNode(res)
+}

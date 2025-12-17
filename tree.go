@@ -3,6 +3,7 @@ package ssz
 import (
 	"encoding/binary"
 	"errors"
+	"math/bits"
 )
 
 // Proof represents a merkle proof against a general index.
@@ -325,4 +326,111 @@ func LeavesFromUint64(items []uint64) []*Node {
 
 func isPowerOfTwo(n int) bool {
 	return (n & (n - 1)) == 0
+}
+
+// SparseTreeFromNodes constructs a sparse tree from leaf nodes.
+// Unlike TreeFromNodes, this function is optimized for lists/vectors where
+// the actual number of elements might be less than the limit. It uses
+// precomputed zero hashes to avoid unnecessary hashing for empty subtrees.
+//
+// Parameters:
+//   - leaves: The actual leaf nodes (can be less than limit)
+//   - limit: The total capacity (must be a power of 2)
+//
+// This is more efficient when numLeaves << limit, as it avoids building
+// the full tree and reuses cached zero hashes for empty subtrees.
+func SparseTreeFromNodes(leaves []*Node, limit int) (*Node, error) {
+	numLeaves := len(leaves)
+
+	if limit == 0 {
+		return nil, errors.New("limit must be greater than 0")
+	}
+
+	if !isPowerOfTwo(limit) {
+		return nil, errors.New("limit should be a power of 2")
+	}
+
+	if numLeaves > limit {
+		return nil, errors.New("number of leaves exceeds limit")
+	}
+
+	if numLeaves == 0 {
+		// Return a node with the zero hash at the appropriate depth
+		depth := getDepth(uint64(limit))
+		return NewNodeWithValue(zeroHashes[depth][:]), nil
+	}
+
+	if numLeaves == 1 && limit == 1 {
+		return leaves[0], nil
+	}
+
+	// Build the tree bottom-up, using zero hashes for empty subtrees
+	return buildSparseTree(leaves, 0, limit)
+}
+
+// buildSparseTree recursively builds a sparse merkle tree.
+// It uses zero hashes for completely empty subtrees instead of building them.
+//
+// Since leaves are packed sequentially from index 0, empty subtrees can only
+// appear on the RIGHT side. If offset >= len(leaves), the entire subtree is empty.
+//
+// Parameters:
+//   - leaves: slice of actual leaf nodes (contiguous from index 0)
+//   - offset: starting index in the virtual full tree
+//   - size: size of the current subtree (always a power of 2)
+func buildSparseTree(leaves []*Node, offset, size int) (*Node, error) {
+	numLeaves := len(leaves)
+
+	// If offset is beyond all leaves, entire subtree is empty
+	// Return precomputed zero hash at the appropriate depth
+	if offset >= numLeaves {
+		depth := bits.Len(uint(size)) - 1
+		return NewNodeWithValue(zeroHashes[depth][:]), nil
+	}
+
+	// Base case: single leaf position
+	if size == 1 {
+		return leaves[offset], nil
+	}
+
+	halfSize := size / 2
+	leftEnd := offset + halfSize
+
+	// Recurse on left subtree (always has at least one leaf since offset < numLeaves)
+	left, err := buildSparseTree(leaves, offset, halfSize)
+	if err != nil {
+		return nil, err
+	}
+
+	// Right subtree: check if entirely empty
+	var right *Node
+	if leftEnd >= numLeaves {
+		// Right subtree is completely empty - use precomputed zero hash
+		depth := bits.Len(uint(halfSize)) - 1
+		right = NewNodeWithValue(zeroHashes[depth][:])
+	} else {
+		right, err = buildSparseTree(leaves, leftEnd, halfSize)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return NewNodeWithLR(left, right), nil
+}
+
+// SparseTreeFromNodesWithMixin constructs a sparse tree from leaf nodes and mixes in the count.
+// This is the sparse version of TreeFromNodesWithMixin.
+func SparseTreeFromNodesWithMixin(leaves []*Node, num, limit int) (*Node, error) {
+	if !isPowerOfTwo(limit) {
+		return nil, errors.New("size of tree should be a power of 2")
+	}
+
+	mainTree, err := SparseTreeFromNodes(leaves, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	// Mixin len
+	countLeaf := LeafFromUint64(uint64(num))
+	return NewNodeWithLR(mainTree, countLeaf), nil
 }
